@@ -3582,6 +3582,8 @@ bool CApplication::OnMessage(CGUIMessage& message)
 
   case GUI_MSG_PLAYBACK_AVSTARTED:
   {
+    CServiceBroker::GetPowerManager().OnAVStarted(*m_itemCurrentFile);
+
     CVariant param;
     param["player"]["speed"] = 1;
     param["player"]["playerid"] = CServiceBroker::GetPlaylistPlayer().GetCurrentPlaylist();

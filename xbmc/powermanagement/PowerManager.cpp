@@ -283,6 +283,7 @@ void CPowerManager::StorePlayerState()
         stackHelper->IsPlayingISOStack() ? stackHelper->GetCurrentPartNumber() + 1 : 1;
     // for iso and iso stacks, keep track of playerstate
     m_lastPlayedFileItem->SetProperty("savedplayerstate", appPlayer->GetPlayerState());
+    m_restorePaused = appPlayer->IsPausedPlayback();
     CLog::Log(LOGDEBUG,
               "CPowerManager::StorePlayerState - store last played item (startOffset: {} ms)",
               m_lastPlayedFileItem->GetStartOffset());
@@ -291,6 +292,7 @@ void CPowerManager::StorePlayerState()
   {
     m_lastUsedPlayer.clear();
     m_lastPlayedFileItem.reset();
+    m_restorePaused = false;
   }
 }
 
@@ -303,6 +305,24 @@ void CPowerManager::RestorePlayerState()
             "CPowerManager::RestorePlayerState - resume last played item (startOffset: {} ms)",
             m_lastPlayedFileItem->GetStartOffset());
   g_application.PlayFile(*m_lastPlayedFileItem, m_lastUsedPlayer);
+}
+
+void CPowerManager::OnAVStarted(const CFileItem& file)
+{
+  if (!m_restorePaused)
+    return;
+
+  // Only the first start after wake can be the restored item
+  m_restorePaused = false;
+  if (!m_lastPlayedFileItem || !m_lastPlayedFileItem->IsSamePath(&file))
+    return;
+
+  const auto appPlayer = CServiceBroker::GetAppComponents().GetComponent<CApplicationPlayer>();
+  if (!appPlayer->IsPaused())
+  {
+    CLog::Log(LOGINFO, "CPowerManager::OnAVStarted - pause the restored item, as before sleep");
+    appPlayer->Pause();
+  }
 }
 
 void CPowerManager::SettingOptionsShutdownStatesFiller(const SettingConstPtr& setting,

@@ -53,6 +53,9 @@ public:
 
   IPowerSyscall* GetPowerSyscall() const { return m_instance.get(); }
 
+  // Pause the item restored after wake if that item was paused before sleep
+  void OnAVStarted(const CFileItem& file);
+
 private:
   void OnSleep() override;
   void OnWake() override;
@@ -66,4 +69,5 @@ private:
   std::unique_ptr<IPowerSyscall> m_instance;
   std::unique_ptr<CFileItem> m_lastPlayedFileItem;
   std::string m_lastUsedPlayer;
+  bool m_restorePaused = false;
 };
