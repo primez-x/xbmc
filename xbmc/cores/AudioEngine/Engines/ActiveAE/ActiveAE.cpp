@@ -29,6 +29,7 @@
 #include "utils/AMLUtils.h"
 #endif
 
+#include <algorithm>
 #include <memory>
 #include <mutex>
 
@@ -771,6 +772,16 @@ void CActiveAE::StateMachine(int signal, Protocol *port, Message *msg)
           {
             if (m_settings.guisoundmode == AE_SOUND_OFF ||
                (m_settings.guisoundmode == AE_SOUND_IDLE && !m_streams.empty()))
+              return;
+
+            // Drop GUI sounds when no registered sound exists or no output buffer can mix sounds.
+            if (std::find(m_sounds.begin(), m_sounds.end(), sound) == m_sounds.end())
+              return;
+
+            if (m_mode == MODE_RAW ||
+                (!m_streams.empty() &&
+                 std::all_of(m_streams.begin(), m_streams.end(),
+                             [](const CActiveAEStream* s) { return s->m_paused; })))
               return;
 
             SoundState st = {sound, 0};
@@ -1653,14 +1664,17 @@ void CActiveAE::ClearDiscardedBuffers()
 void CActiveAE::SStopSound(CActiveAESound *sound)
 {
   std::list<SoundState>::iterator it;
-  for (it=m_sounds_playing.begin(); it!=m_sounds_playing.end(); ++it)
+  for (it = m_sounds_playing.begin(); it != m_sounds_playing.end(); )
   {
     if (it->sound == sound)
     {
       if (sound->GetChannel() != AE_CH_NULL)
         m_aeGUISoundForce = false;
-      m_sounds_playing.erase(it);
-      return;
+      it = m_sounds_playing.erase(it);
+    }
+    else
+    {
+      ++it;
     }
   }
 }
@@ -2689,20 +2703,30 @@ void CActiveAE::MixSounds(CSoundPacket &dstSample)
   std::list<SoundState>::iterator it;
   for (it = m_sounds_playing.begin(); it != m_sounds_playing.end(); )
   {
-    if (!it->sound->IsConverted())
-      ResampleSound(it->sound);
-    int available_samples = it->sound->GetSound(false)->nb_samples - it->samples_played;
+    if (!it->sound->IsConverted() && !ResampleSound(it->sound))
+    {
+      it = m_sounds_playing.erase(it);
+      continue;
+    }
+    CSoundPacket* soundPacket = it->sound->GetSound(false);
+    if (!soundPacket || soundPacket->nb_samples <= it->samples_played ||
+        soundPacket->planes < dstSample.planes)
+    {
+      it = m_sounds_playing.erase(it);
+      continue;
+    }
+    int available_samples = soundPacket->nb_samples - it->samples_played;
     int mix_samples = std::min(max_samples, available_samples);
     int start = it->samples_played *
-                av_get_bytes_per_sample(it->sound->GetSound(false)->config.fmt) *
-                it->sound->GetSound(false)->config.channels /
-                it->sound->GetSound(false)->planes;
+                av_get_bytes_per_sample(soundPacket->config.fmt) *
+                soundPacket->config.channels /
+                soundPacket->planes;
 
     for(int j=0; j<dstSample.planes; j++)
     {
       volume = it->sound->GetVolume();
       out = (float*)dstSample.data[j];
-      sample_buffer = (float*)(it->sound->GetSound(false)->data[j]+start);
+      sample_buffer = (float*)(soundPacket->data[j]+start);
       int nb_floats = mix_samples * dstSample.config.channels / dstSample.planes;
 #if defined(HAVE_SSE) && defined(__SSE__)
       CAEUtil::SSEMulAddArray(out, sample_buffer, volume, nb_floats);
@@ -2714,8 +2738,8 @@ void CActiveAE::MixSounds(CSoundPacket &dstSample)
 
     it->samples_played += mix_samples;
 
-    // no more frames, so remove it from the list
-    if (it->samples_played >= it->sound->GetSound(false)->nb_samples)
+    // no more frames, so remove the sound from the list
+    if (it->samples_played >= soundPacket->nb_samples)
     {
       it = m_sounds_playing.erase(it);
       continue;
