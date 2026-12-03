@@ -7272,47 +7272,107 @@ static void aml_apply_native_gui_osd(const std::string& fb0, int width, int heig
   aml_native_gui_osd_unblank(fb0);
 }
 
+static bool aml_load_osd_boot_values(const std::string& fb0,
+                                     const char* const (&nodes)[4],
+                                     std::vector<std::string>& bootValues)
+{
+  if (!bootValues.empty())
+    return true;
+
+  static const char* const statePath = "/run/kodi-aml-osd-boot.state";
+  {
+    std::ifstream in(statePath);
+    if (in.is_open())
+    {
+      std::vector<std::string> saved;
+      std::string line;
+      while (saved.size() < 4 && std::getline(in, line))
+        saved.push_back(StringUtils::Trim(line));
+      if (saved.size() == 4 &&
+          std::none_of(saved.begin(), saved.end(), [](const std::string& v) { return v.empty(); }) &&
+          saved[3] == "0")
+      {
+        bootValues = std::move(saved);
+        return true;
+      }
+    }
+  }
+
+  std::vector<std::string> current;
+  for (const char* node : nodes)
+  {
+    CSysfsPath path{fb0 + node};
+    std::string value = path.Exists() ? path.Get<std::string>().value_or("") : "";
+    current.push_back(StringUtils::Trim(value));
+  }
+  if (std::any_of(current.begin(), current.end(), [](const std::string& v) { return v.empty(); }))
+  {
+    CLog::Log(LOGWARNING, "AMLUtils::{}: OSD sysfs nodes missing, native GUI left unchanged",
+              __FUNCTION__);
+    return false;
+  }
+
+  // If a prior Kodi process exited while native 4K HWC mode was active, sysfs already holds
+  // 4K values. Never snapshot those dirty values as boot defaults; fall back to clean 1080p
+  // non-HWC defaults so subsequent 1080p modes do not inherit 4K scaling.
+  if (current[3] != "0" || current[2] != "0")
+  {
+    CLog::Log(LOGWARNING,
+              "AMLUtils::{}: OSD HWC active at startup (hwc={} display_fb={}); using non-HWC defaults",
+              __FUNCTION__, current[3], current[2]);
+    bootValues = {"1920 1080 1920 1080 0 0 1920 0", "1920 1080", "0", "0"};
+    return true;
+  }
+
+  bootValues = std::move(current);
+  const std::string tmpPath = std::string(statePath) + ".tmp";
+  {
+    std::ofstream out(tmpPath, std::ios::trunc);
+    if (out.is_open())
+    {
+      for (const std::string& v : bootValues)
+        out << v << '\n';
+    }
+  }
+  std::rename(tmpPath.c_str(), statePath);
+  return true;
+}
+
 static void aml_handle_native_gui_osd(const RESOLUTION_INFO &res)
 {
   if (((LINUX_VERSION_CODE >> 16) & 0xFF) >= 5)
     return;
 
-  static const char* const nodes[] = {"osd_background_size", "fix_target_size",
-                                      "osd_display_fb", "osd_hwc_enable"};
+  static const char* const nodes[4] = {"osd_background_size", "fix_target_size",
+                                       "osd_display_fb", "osd_hwc_enable"};
   static std::vector<std::string> bootValues;
   const std::string fb0 = "/sys/class/graphics/fb0/";
   const bool native4k = res.iWidth == res.iScreenWidth && res.iWidth > 1920;
 
   if (!native4k)
   {
-    if (bootValues.empty())
+    auto readTrimmed = [&](const char* node) -> std::string {
+      CSysfsPath path{fb0 + node};
+      std::string value = path.Exists() ? path.Get<std::string>().value_or("0") : "0";
+      return StringUtils::Trim(value);
+    };
+    const bool hwcActive = readTrimmed("osd_hwc_enable") != "0" ||
+                           readTrimmed("osd_display_fb") != "0";
+    if (s_nativeGuiWidth == 0 && !hwcActive)
+      return;
+    if (!aml_load_osd_boot_values(fb0, nodes, bootValues))
       return;
     for (size_t i = 0; i < bootValues.size(); i++)
       CSysfsPath(fb0 + nodes[i], bootValues[i]);
-    bootValues.clear();
     s_nativeGuiWidth = s_nativeGuiHeight = 0;
     CSysfsPath(fb0 + "blank", 1);
     aml_native_gui_osd_unblank(fb0);
-    CLog::Log(LOGDEBUG, "AMLUtils::{}: OSD back to its boot configuration", __FUNCTION__);
+    CLog::Log(LOGDEBUG, "AMLUtils::{}: OSD restored to boot configuration", __FUNCTION__);
     return;
   }
 
-  if (bootValues.empty())
-  {
-    for (const char* node : nodes)
-    {
-      CSysfsPath path{fb0 + node};
-      std::string value = path.Exists() ? path.Get<std::string>().value_or("") : "";
-      bootValues.push_back(StringUtils::Trim(value));
-    }
-    // reject a partial read rather than restore garbage later
-    if (std::any_of(bootValues.begin(), bootValues.end(), [](const std::string& v) { return v.empty(); }))
-    {
-      CLog::Log(LOGWARNING, "AMLUtils::{}: OSD sysfs nodes missing, native GUI left as is", __FUNCTION__);
-      bootValues.clear();
-      return;
-    }
-  }
+  if (!aml_load_osd_boot_values(fb0, nodes, bootValues))
+    return;
 
   aml_apply_native_gui_osd(fb0, res.iWidth, res.iHeight);
   s_nativeGuiWidth = res.iWidth;
@@ -7336,12 +7396,30 @@ static void aml_reapply_native_gui_osd(const char* fn)
 
 void aml_handle_scale(const RESOLUTION_INFO &res)
 {
-  if (res.iScreenWidth > res.iWidth && res.iScreenHeight > res.iHeight)
-    aml_enable_freeScale(res);
-  else
-    aml_disable_freeScale();
+  const bool native4k = res.iWidth == res.iScreenWidth && res.iWidth > 1920;
+  if (!native4k)
+    aml_handle_native_gui_osd(res);
 
-  aml_handle_native_gui_osd(res);
+  if (res.iScreenWidth > res.iWidth && res.iScreenHeight > res.iHeight)
+  {
+    aml_enable_freeScale(res);
+  }
+  else
+  {
+    aml_disable_freeScale();
+    if (!native4k && res.iWidth > 0 && res.iHeight > 0 &&
+        res.iScreenWidth > 0 && res.iScreenHeight > 0)
+    {
+      const std::string fsaxis = StringUtils::Format("0 0 {} {}", res.iWidth - 1, res.iHeight - 1);
+      const std::string waxis =
+          StringUtils::Format("0 0 {} {}", res.iScreenWidth - 1, res.iScreenHeight - 1);
+      CSysfsPath("/sys/class/graphics/fb0/free_scale_axis", fsaxis);
+      CSysfsPath("/sys/class/graphics/fb0/window_axis", waxis);
+    }
+  }
+
+  if (native4k)
+    aml_handle_native_gui_osd(res);
 }
 
 // On kernel 4.9, use a 1080p GUI in 4K modes above 30 Hz during playback to leave
