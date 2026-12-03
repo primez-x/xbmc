@@ -928,9 +928,12 @@ bool CGUIWindowMusicBase::OnSelect(int iItem)
 void CGUIWindowMusicBase::OnInitWindow()
 {
   CGUIMediaWindow::OnInitWindow();
+  // A skin <onload> action may deactivate or replace this window and close m_musicdatabase.
+  if (!IsActive() || !m_musicdatabase.IsOpen())
+    return;
   // Prompt for rescan of library to read music file tags that were not processed by previous versions
   // and accommodate any changes to the way some tags are processed
-  if (m_musicdatabase.GetMusicNeedsTagScan() != 0)
+  if (m_musicdatabase.GetMusicNeedsTagScan() > 0)
   {
     if (CServiceBroker::GetGUI()
             ->GetInfoManager()
