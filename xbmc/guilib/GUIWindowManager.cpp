@@ -822,29 +822,13 @@ namespace
 {
 bool IsDismissibleOnHomeActivate(int dialogID)
 {
-  if (dialogID >= 11100 && dialogID <= 11199)
-    return true;
-
   switch (dialogID)
   {
     case WINDOW_DIALOG_VIDEO_INFO:
     case WINDOW_DIALOG_MUSIC_INFO:
     case WINDOW_DIALOG_SONG_INFO:
     case WINDOW_DIALOG_PICTURE_INFO:
-    case WINDOW_DIALOG_ADDON_INFO:
-    case WINDOW_DIALOG_PVR_GUIDE_INFO:
-    case WINDOW_DIALOG_PVR_RECORDING_INFO:
     case WINDOW_DIALOG_VIDEO_OSD:
-    case WINDOW_DIALOG_MUSIC_OSD:
-    case WINDOW_DIALOG_CONTEXT_MENU:
-    case WINDOW_DIALOG_SUB_MENU:
-    case WINDOW_DIALOG_BUTTON_MENU:
-    case WINDOW_DIALOG_PLAYER_CONTROLS:
-    case WINDOW_DIALOG_PLAYER_PROCESS_INFO:
-    case WINDOW_DIALOG_FULLSCREEN_INFO:
-    case WINDOW_DIALOG_TEXT_VIEWER:
-    case WINDOW_DIALOG_VIDEO_BOOKMARKS:
-    case WINDOW_DIALOG_SUBTITLES:
       return true;
     default:
       return false;
@@ -913,7 +897,7 @@ void CGUIWindowManager::ActivateWindow_Internal(int iWindowID, const std::vector
   }
 
   bool dismissedHomeDialogs = false;
-  if (!force && iWindowID == WINDOW_HOME)
+  if (!force && iWindowID == WINDOW_HOME && GetActiveWindow() != WINDOW_LOGIN_SCREEN)
   {
     std::vector<std::shared_ptr<CGUIWindow>> dialogsToClose;
     bool allDismissible = true;
@@ -951,8 +935,7 @@ void CGUIWindowManager::ActivateWindow_Internal(int iWindowID, const std::vector
     return;
   }
 
-  if (dismissedHomeDialogs && iWindowID == WINDOW_HOME && GetActiveWindow() == WINDOW_HOME &&
-      params.empty())
+  if (dismissedHomeDialogs && GetActiveWindow() == WINDOW_HOME && params.empty())
   {
     MarkDirty();
     return;
